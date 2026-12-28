@@ -1,0 +1,160 @@
+package biz.ve3.ocr.controller;
+
+import biz.ve3.ocr.dto.SaveVerificationRequest;
+import biz.ve3.ocr.dto.VerificationResponse;
+import biz.ve3.ocr.entity.ExtractionRecord;
+import biz.ve3.ocr.model.ModelUsage;
+import biz.ve3.ocr.service.ExtractionAuditService;
+import biz.ve3.ocr.service.VehicleOcrService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/v1/vehicle")
+@CrossOrigin(origins = "*")
+public class VehicleOcrController {
+
+    private final VehicleOcrService ocrService;
+    private final ExtractionAuditService auditService;
+
+    public VehicleOcrController(VehicleOcrService ocrService, ExtractionAuditService auditService) {
+        this.ocrService = ocrService;
+        this.auditService = auditService;
+    }
+
+    @PostMapping(value = "/extract", consumes = "multipart/form-data")
+    public ResponseEntity<?> extractVehicleDetails(@RequestParam("file") MultipartFile file) {
+        if (file.isEmpty()) {
+            return ResponseEntity.badRequest().body("Please upload a valid vehicle registration image.");
+        }
+
+        LocalDateTime requestTime = LocalDateTime.now();
+        try {
+            Map<String, Object> result = ocrService.extractAndCompare(file);
+            LocalDateTime responseTime = LocalDateTime.now();
+
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> fields = (List<Map<String, Object>>) result.get("fields");
+            ModelUsage usage = (ModelUsage) result.get("usage");
+
+            ExtractionRecord record = auditService.createInitialRecord(
+                    file.getOriginalFilename(),
+                    "Compare (Gemini + OpenAI + Claude)",
+                    "COMPARE",
+                    requestTime,
+                    responseTime,
+                    usage,
+                    fields
+            );
+
+            result.put("recordId", record.getId());
+            result.put("requestTime", record.getRequestTime());
+            result.put("responseTime", record.getResponseTime());
+            result.put("durationMs", record.getDurationMs());
+
+            return ResponseEntity.ok(result);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error processing image extraction: " + e.getMessage());
+        }
+    }
+
+    @PostMapping(value = "/extract/{modelName}", consumes = "multipart/form-data")
+    public ResponseEntity<?> extractVehicleDetailsByModel(@RequestParam("file") MultipartFile file,
+                                                          @PathVariable String modelName) {
+        if (file.isEmpty()) {
+            return ResponseEntity.badRequest().body("Please upload a valid vehicle registration image.");
+        }
+
+        LocalDateTime requestTime = LocalDateTime.now();
+        try {
+            Map<String, Object> result = ocrService.extractWithSingleModel(file, modelName);
+            LocalDateTime responseTime = LocalDateTime.now();
+
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> fields = (List<Map<String, Object>>) result.get("fields");
+            ModelUsage usage = (ModelUsage) result.get("usage");
+
+            ExtractionRecord record = auditService.createInitialRecord(
+                    file.getOriginalFilename(),
+                    modelName,
+                    "SINGLE",
+                    requestTime,
+                    responseTime,
+                    usage,
+                    fields
+            );
+
+            result.put("recordId", record.getId());
+            result.put("requestTime", record.getRequestTime());
+            result.put("responseTime", record.getResponseTime());
+            result.put("durationMs", record.getDurationMs());
+
+            return ResponseEntity.ok(result);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error processing image extraction: " + e.getMessage());
+        }
+    }
+
+    @PostMapping("/verify")
+    public ResponseEntity<?> saveVerification(@RequestBody SaveVerificationRequest request) {
+        if (request == null || request.getRecordId() == null) {
+            return ResponseEntity.badRequest().body("Record ID is required for verification.");
+        }
+
+        try {
+            VerificationResponse response = auditService.updateVerification(request);
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(e.getMessage());
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error saving verification: " + e.getMessage());
+        }
+    }
+
+    @GetMapping("/records")
+    public ResponseEntity<?> getAllRecords() {
+        try {
+            return ResponseEntity.ok(auditService.getAllRecords());
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error retrieving records: " + e.getMessage());
+        }
+    }
+
+    @GetMapping("/records/{id}")
+    public ResponseEntity<?> getRecordById(@PathVariable Long id) {
+        try {
+            return ResponseEntity.ok(auditService.getRecordById(id));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.notFound().build();
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error retrieving record: " + e.getMessage());
+        }
+    }
+
+    @GetMapping("/dashboard/stats")
+    public ResponseEntity<?> getDashboardStats() {
+        try {
+            return ResponseEntity.ok(auditService.getDashboardStats());
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error retrieving dashboard statistics: " + e.getMessage());
+        }
+    }
+}
